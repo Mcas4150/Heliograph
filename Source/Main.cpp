@@ -1,4 +1,4 @@
-// Audio To Helios: pick an audio input device, map its channels to X / Y / R / G / B, and stream them to a Helios laser DAC.
+// Heliograph: pick an audio input device, map its channels to X / Y / R / G / B, and stream them to a Helios laser DAC.
 // One audio sample = one laser point (resampled to the DAC's points-per-second). Output always starts OFF.
 
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -197,10 +197,10 @@ public:
     MainComponent()
     {
         juce::PropertiesFile::Options opts;
-        opts.applicationName = "AudioToHelios";
+        opts.applicationName = "Heliograph";
         opts.filenameSuffix = ".settings";
         opts.osxLibrarySubFolder = "Application Support";
-        opts.folderName = "AudioToHelios";
+        opts.folderName = "Heliograph";
         settings.setStorageParameters (opts);
 
         std::unique_ptr<juce::XmlElement> saved;
@@ -735,10 +735,10 @@ private:
 };
 
 //==============================================================================================================================
-class AudioToHeliosApp : public juce::JUCEApplication
+class HeliographApp : public juce::JUCEApplication
 {
 public:
-    const juce::String getApplicationName() override    { return "Audio To Helios"; }
+    const juce::String getApplicationName() override    { return "Heliograph"; }
     const juce::String getApplicationVersion() override { return "0.1.0"; }
     bool moreThanOneInstanceAllowed() override          { return false; }   // one process owns the DAC
 
@@ -775,4 +775,4 @@ private:
     std::unique_ptr<Window> window;
 };
 
-START_JUCE_APPLICATION (AudioToHeliosApp)
+START_JUCE_APPLICATION (HeliographApp)

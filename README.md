@@ -1,17 +1,18 @@
-# Audio To Helios
+# Heliograph
 
-A small standalone app: choose an **audio input device**, map its channels to **X, Y, R, G, B**, and it streams them to a **Helios laser DAC**
-(USB or IDN). One audio sample becomes one laser point, resampled to the DAC's points-per-second. Built with JUCE; macOS first, Windows
-should follow (see below).
+An XY oscilloscope that is also a laser bridge. Choose an **audio input device**, map its channels to **X, Y, R, G, B** (or X, Y and a Z
+blanking input, like a scope or a Vectrex), and Heliograph draws them on a Cerberus-style scope and streams them to a **Helios laser DAC**
+(USB or IDN). One audio sample becomes one laser point, resampled to the DAC's points-per-second. Built with JUCE; macOS first, Windows should
+follow (see below).
 
-The idea: a DAW or a Eurorack interface sends the five laser signals as audio (the same channel order Cerberus Laser uses: X Y R G B), and
-this app is the bridge to the DAC.
+The idea: a DAW or a Eurorack interface sends the laser signals as audio (X Y R G B, the channel order Cerberus Laser uses; X and Y are
++/-5 V full scale), and this app is the bridge to the DAC. The scope works without a DAC.
 
 ## Install (Mac)
 
 Works on Apple Silicon and Intel Macs (macOS 11 or later). No driver needed.
 
-1. Open `AudioToHelios-<version>.dmg` and drag **Audio To Helios** into Applications.
+1. Open `Heliograph-<version>.dmg` and drag **Heliograph** into Applications.
 2. Open it. The first time, macOS asks to use the microphone: click **Allow** (that is how the app reads your audio input).
    If macOS says it can't open the app, see *If macOS will not open it* in the disk image: System Settings > Privacy & Security > **Open Anyway**.
 3. Plug in the Helios DAC, pick your audio input, press **OUTPUT**.
@@ -19,7 +20,7 @@ Works on Apple Silicon and Intel Macs (macOS 11 or later). No driver needed.
 ## Make the disk image
 
 ```bash
-scripts/make-dmg.sh                       # dist/AudioToHelios-<version>.dmg, unsigned
+scripts/make-dmg.sh                       # dist/Heliograph-<version>.dmg, unsigned
 SIGN_ID="Developer ID Application: Name (TEAMID)" NOTARY_PROFILE=my-profile scripts/make-dmg.sh   # signed + notarised: opens with a double-click
 ```
 
@@ -30,7 +31,7 @@ scripts/build-libusb.sh      # once: builds a universal static libusb into deps/
 #   or: brew install libusb  # skip the line above: builds for this Mac's architecture only
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j 8
-open "build/AudioToHelios_artefacts/Release/Audio To Helios.app"
+open "build/Heliograph_artefacts/Release/Heliograph.app"
 ```
 
 JUCE is taken from `~/Downloads/Software/JUCE`; pass `-DJUCE_DIR=...` to use another checkout.

@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.22)
 if(APPLE AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/deps/libusb/lib/libusb-1.0.a)
   set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
 endif()
-project(AudioToHelios VERSION 0.1.0 LANGUAGES C CXX)
+project(Heliograph VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -39,28 +39,28 @@ endif()
 set_source_files_properties(${HELIOS_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")   # third-party code: no warnings
 
 # ---- the app ----------------------------------------------------------------------------------------------------------------------
-juce_add_gui_app(AudioToHelios
-  PRODUCT_NAME "Audio To Helios"
+juce_add_gui_app(Heliograph
+  PRODUCT_NAME "Heliograph"
   COMPANY_NAME "Cerberus"
   ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/design/icon/icon.png"   # rendered from icon.svg (rsvg-convert -w 1024 icon.svg -o icon.png)
   MICROPHONE_PERMISSION_ENABLED TRUE
-  MICROPHONE_PERMISSION_TEXT "Audio To Helios reads the audio input you choose and draws it on the laser.")
+  MICROPHONE_PERMISSION_TEXT "Heliograph reads the audio input you choose and draws it on the laser.")
 
-target_sources(AudioToHelios PRIVATE
+target_sources(Heliograph PRIVATE
   Source/Main.cpp
   Helios/HeliosStreamer.cpp
   Helios/HeliosDriver.cpp
   ${HELIOS_SOURCES})
 
-target_include_directories(AudioToHelios PRIVATE Helios ${HELIOS_DIR})
+target_include_directories(Heliograph PRIVATE Helios ${HELIOS_DIR})
 
-target_compile_definitions(AudioToHelios PRIVATE
+target_compile_definitions(Heliograph PRIVATE
   JUCE_WEB_BROWSER=0
   JUCE_USE_CURL=0
-  JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:AudioToHelios,JUCE_PRODUCT_NAME>"
+  JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:Heliograph,JUCE_PRODUCT_NAME>"
   JUCE_APPLICATION_VERSION_STRING="${CMAKE_PROJECT_VERSION}")
 
-target_link_libraries(AudioToHelios
+target_link_libraries(Heliograph
   PRIVATE
     juce::juce_audio_utils
     ${LIBUSB_LIB}
@@ -69,7 +69,7 @@ target_link_libraries(AudioToHelios
     juce::juce_recommended_warning_flags)
 
 if(APPLE)
-  target_link_libraries(AudioToHelios PRIVATE "-framework IOKit" "-framework CoreFoundation" "-framework Security")
+  target_link_libraries(Heliograph PRIVATE "-framework IOKit" "-framework CoreFoundation" "-framework Security")
 elseif(WIN32)
-  target_link_libraries(AudioToHelios PRIVATE ws2_32 iphlpapi)
+  target_link_libraries(Heliograph PRIVATE ws2_32 iphlpapi)
 endif()

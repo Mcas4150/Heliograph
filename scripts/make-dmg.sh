@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds Release and packs "Audio To Helios" into a disk image: dist/AudioToHelios-<version>.dmg
+# Builds Release and packs "Heliograph" into a disk image: dist/Heliograph-<version>.dmg
 #
 #   scripts/make-dmg.sh                      unsigned (works, but macOS needs the "Open Anyway" step on a downloaded copy)
 #   SIGN_ID="Developer ID Application: Your Name (TEAMID)" scripts/make-dmg.sh
@@ -9,11 +9,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-APP_NAME="Audio To Helios"
+APP_NAME="Heliograph"
 VERSION=$(grep -E '^project\(' CMakeLists.txt | sed -E 's/.*VERSION ([0-9.]+).*/\1/')
-BUILT="build/AudioToHelios_artefacts/Release/$APP_NAME.app"
+BUILT="build/Heliograph_artefacts/Release/$APP_NAME.app"
 STAGE=$(mktemp -d)
-OUT="dist/AudioToHelios-$VERSION.dmg"
+OUT="dist/Heliograph-$VERSION.dmg"
 trap 'rm -rf "$STAGE"' EXIT
 
 cmake -B build -DCMAKE_BUILD_TYPE=Release > /dev/null
@@ -28,9 +28,9 @@ if [ -n "${SIGN_ID:-}" ]; then
 else
   codesign --force --deep -s - "$APP"        # ad-hoc: a valid signature, but not an identity macOS trusts
   cat > "$STAGE/If macOS will not open it.txt" <<'TXT'
-1. Drag "Audio To Helios" into Applications.
+1. Drag "Heliograph" into Applications.
 2. Double-click it. If macOS says it cannot be opened, click Done.
-3. Open System Settings > Privacy & Security, scroll to the bottom, and click "Open Anyway" next to Audio To Helios.
+3. Open System Settings > Privacy & Security, scroll to the bottom, and click "Open Anyway" next to Heliograph.
 4. Confirm. You only need to do this once.
 
 The first time it starts, macOS asks to use the microphone: click Allow (that is how it reads your audio input).
