@@ -4,7 +4,9 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "HeliosStreamer.h"
 #include "Spectrum.h"
+#include "ScopeWindow.h"
 
+#include <array>
 #include <atomic>
 #include <cmath>
 
@@ -17,6 +19,11 @@ class AudioToLaser : public juce::AudioIODeviceCallback
 {
 public:
     enum Slot { X, Y, R, G, B, numSlots };
+
+    // How colour is made. RGB: inputs 3, 4, 5 are the red, green and blue levels. The other two follow a real oscilloscope or a Vectrex:
+    // input 3 is the Z axis (beam on / blanking) and the colour is fixed.
+    enum ColourMode { RgbLaser, GreenScope, Vectrex, numColourModes };
+    static constexpr bool usesZ (int mode) noexcept { return mode != RgbLaser; }
 
     AudioToLaser()
         : scopeRing (1 << 14), heliosRing (1 << 16),
@@ -31,6 +38,7 @@ public:
     std::atomic<int>   channel[numSlots] { 0, 1, 2, 3, 4 };   // input channel per slot, -1 = none (X/Y: centre, colours: full on)
     std::atomic<float> size { 0.5f }, brightness { 0.25f }, pps { 30000.0f };
     std::atomic<bool>  invertX { false }, invertY { false }, bipolarColour { false }, blank { false };
+    std::atomic<int>   colourMode { RgbLaser };
     std::atomic<float> outputOn { 0.0f };                      // read by the streamer as a float parameter
 
     // ---- state read by the UI ------------------------------------------------------------------------------------------------
@@ -69,6 +77,7 @@ public:
         const float scale  = size.load();
         const float gain   = (blank.load() ? 0.0f : brightness.load());
         const bool  flipX  = invertX.load(), flipY = invertY.load(), bipolar = bipolarColour.load();
+        const int   mode   = colourMode.load();
         const double step  = sampleRate / std::clamp ((double) pps.load(), 7.0, 65535.0);   // input samples per laser point
         int ch[numSlots];
         for (int s = 0; s < numSlots; ++s)
@@ -94,29 +103,47 @@ public:
                 }
             }
 
-            const float rx = std::clamp (v[X], -1.0f, 1.0f), ry = std::clamp (v[Y], -1.0f, 1.0f);
+            // X and Y: +/-5 V is full scale. With the usual 10 V = 1.0 sample, that is +/-0.5 of a sample, so the sample is doubled.
+            // The scope may overshoot a little (to +/-1.1, as Cerberus's does); the laser never leaves full scale.
+            const float sx = v[X] * kPositionGain, sy = v[Y] * kPositionGain;
+            const float vx = std::clamp (sx, -1.1f, 1.1f), vy = std::clamp (sy, -1.1f, 1.1f);
+            const float rx = std::clamp (sx, -1.0f, 1.0f), ry = std::clamp (sy, -1.0f, 1.0f);
             trackMotion (rx, ry);
 
             // A beam that is not moving is blanked: a parked beam (silence, a DC offset, a stalled source) is the hazard here.
-            const float on = staticBeam.load (std::memory_order_relaxed) ? 0.0f : gain;
+            const bool  parked = staticBeam.load (std::memory_order_relaxed);
+            const float on     = parked ? 0.0f : gain;       // what the laser gets
 
-            LaserPoint cur;
+            std::array<float, 3> seen;
+            Frame cur;
             cur.x = (flipX ? -rx : rx) * scale;
             cur.y = (flipY ? -ry : ry) * scale;
-            cur.r = std::clamp (v[R], 0.0f, 1.0f) * on;
-            cur.g = std::clamp (v[G], 0.0f, 1.0f) * on;
-            cur.b = std::clamp (v[B], 0.0f, 1.0f) * on;
+            if (usesZ (mode))
+            {
+                const float z = std::clamp (v[R], 0.0f, 1.0f);
+                const auto& tint = mode == GreenScope ? kGreenLaser : kVectrex;
+                const auto& view = mode == GreenScope ? kGreenView  : kVectrex;
+                cur.laser = { tint[0] * z * on, tint[1] * z * on, tint[2] * z * on };
+                seen = { view[0] * z, view[1] * z, view[2] * z };
+            }
+            else
+            {
+                const float r = std::clamp (v[R], 0.0f, 1.0f), g = std::clamp (v[G], 0.0f, 1.0f), b = std::clamp (v[B], 0.0f, 1.0f);
+                cur.laser = { r * on, g * on, b * on };
+                seen = { r, g, b };
+            }
+
+            // The scope shows the signal itself, one point per input sample: before Size, Brightness, Blank and the parked-beam guard.
+            scopeRing.push ({ vx, vy, seen[0], seen[1], seen[2] });
 
             // Linear resample from the audio rate to the DAC's points per second.
             while (pos < 1.0)
             {
                 const auto t = (float) pos;
-                LaserPoint p;
-                p.x = prev.x + (cur.x - prev.x) * t;  p.y = prev.y + (cur.y - prev.y) * t;
-                p.r = prev.r + (cur.r - prev.r) * t;  p.g = prev.g + (cur.g - prev.g) * t;  p.b = prev.b + (cur.b - prev.b) * t;
-                scopeRing.push (p);
+                auto mix = [t] (float a, float b) { return a + (b - a) * t; };
+                const float x = mix (prev.x, cur.x), y = mix (prev.y, cur.y);
                 if (send)
-                    heliosRing.push (p);
+                    heliosRing.push ({ x, y, mix (prev.laser[0], cur.laser[0]), mix (prev.laser[1], cur.laser[1]), mix (prev.laser[2], cur.laser[2]) });
                 pos += step;
             }
             pos -= 1.0;
@@ -147,7 +174,16 @@ private:
     cerberus::HeliosStreamer streamer;
 
     double sampleRate = 48000.0, pos = 0.0;
-    LaserPoint prev;
+
+    // One input sample as the laser gets it.
+    struct Frame { float x = 0, y = 0; std::array<float, 3> laser {}; };
+    Frame prev;
+
+    static constexpr float kPositionGain = 2.0f;                       // +/-5 V = full scale (10 V = a sample of 1.0)
+    static constexpr float kGreenLaser[3] = { 0.0f, 1.0f, 0.0f };      // the green diode only
+    static constexpr float kGreenView[3]  = { 0.25f, 1.0f, 0.4f };     // a P31-style phosphor green
+    static constexpr float kVectrex[3]    = { 0.55f, 0.78f, 1.0f };    // the Vectrex's blue-white
+
     int windowLength = 1200, windowCount = 0;
     float minX = 2, maxX = -2, minY = 2, maxY = -2;
 };
@@ -197,6 +233,24 @@ public:
             box.onChange = [this, s] { bridge.channel[s] = channelBox[s].getSelectedId() - 2; };
             addAndMakeVisible (box);
         }
+
+        static const char* modeNames[] = { "RGB laser", "Green scope", "Vectrex" };
+        static const char* modeTips[]  = { "Inputs 3, 4, 5 are the red, green and blue levels",
+                                           "Input 3 is Z (beam on / blanking); the beam is green, like an oscilloscope",
+                                           "Input 3 is Z (beam on / blanking); the beam is blue-white, like a Vectrex" };
+        for (int m = 0; m < AudioToLaser::numColourModes; ++m)
+        {
+            auto& b = modeButton[m];
+            b.setButtonText (modeNames[m]);
+            b.setTooltip (modeTips[m]);
+            b.setRadioGroupId (1);
+            b.setClickingTogglesState (true);
+            b.onClick = [this, m] { setColourMode (m); };
+            addAndMakeVisible (b);
+        }
+        spectrum::setAccent (modeButton[0], spectrum::cyan);
+        spectrum::setAccent (modeButton[1], spectrum::green);
+        spectrum::setAccent (modeButton[2], juce::Colour (0xff6aa8ff));
 
         // Output card
         static const char* sliderNames[] = { "Size", "Brightness", "Rate" };
@@ -260,6 +314,19 @@ public:
         statusLabel.setFont (juce::FontOptions (12.0f));
         statusLabel.setColour (juce::Label::textColourId, spectrum::label);
 
+        // Scope: grid toggle and pop-out
+        addAndMakeVisible (mainScope);
+        addAndMakeVisible (gridButton);
+        addAndMakeVisible (popButton);
+        gridButton.setButtonText ("Grid");
+        gridButton.setTooltip ("Show or hide the scope's grid");
+        gridButton.onClick = [this] { setGrid (! gridOn); };
+        popButton.setButtonText ("Pop out");
+        popButton.setTooltip ("A resizable scope window. It can stay on top, or become a transparent overlay.");
+        popButton.onClick = [this] { if (popout != nullptr) closePopout(); else openPopout(); };
+        spectrum::setAccent (gridButton, spectrum::green);
+        spectrum::setAccent (popButton, spectrum::green);
+
         // One accent per area
         for (auto* c : std::initializer_list<juce::Component*> { &inputBox, &setupButton })
             spectrum::setAccent (*c, spectrum::green);
@@ -273,14 +340,15 @@ public:
 
         loadSettings();
         refreshInputs();
-        setSize (670, 402);
-        startTimerHz (30);
+        setSize (681, 432);
+        startTimerHz (60);
     }
 
     ~MainComponent() override
     {
         stopTimer();
         setOutput (false);
+        closePopout();
         saveSettings();
         deviceManager.removeChangeListener (this);
         deviceManager.removeAudioCallback (&bridge);
@@ -293,7 +361,7 @@ public:
         const struct { juce::Rectangle<int> card; const char* title; juce::Colour accent; juce::String right; } cards[] =
         {
             { cardInput,   "INPUT",   spectrum::green,   inputInfo },
-            { cardRouting, "ROUTING", spectrum::cyan,    "input channel for each signal" },
+            { cardRouting, "ROUTING", spectrum::cyan,    AudioToLaser::usesZ (bridge.colourMode.load()) ? "input 3 is Z: beam on / off" : "input channel for each signal" },
             { cardOutput,  "OUTPUT",  spectrum::magenta, {} },
             { cardDac,     "DAC",     spectrum::yellow,  {} },
         };
@@ -311,13 +379,20 @@ public:
         }
 
         // routing: signal names and input meters
-        static const char* names[] = { "X", "Y", "RED", "GREEN", "BLUE" };
-        const juce::Colour cols[] = { spectrum::text, spectrum::text, juce::Colour (0xffff6b6b), spectrum::green, juce::Colour (0xff6aa8ff) };
+        const int mode = bridge.colourMode.load();
+        const bool z = AudioToLaser::usesZ (mode);
+        const juce::Colour zColour = mode == AudioToLaser::GreenScope ? spectrum::green : juce::Colour (0xff6aa8ff);
+        const char* names[] = { "X", "Y", z ? "Z  (BLANK)" : "RED", "GREEN", "BLUE" };
+        const juce::Colour cols[] = { spectrum::text, spectrum::text, z ? zColour : juce::Colour (0xffff6b6b), spectrum::green,
+                                      juce::Colour (0xff6aa8ff) };
         for (int s = 0; s < AudioToLaser::numSlots; ++s)
         {
+            if (z && s > AudioToLaser::R)
+                continue;                                   // Z modes use three inputs only
             g.setFont (headFont);
             g.setColour (cols[s]);
-            g.drawText (names[s], signalLabel[s], juce::Justification::centredLeft);
+            g.drawText (names[s], signalLabel[s].withWidth (signalLabel[s].getWidth() + (s == AudioToLaser::R && z ? 40 : 0)),
+                        juce::Justification::centredLeft);
 
             g.setColour (spectrum::track);
             g.fillRoundedRectangle (meter[s].toFloat(), 2.0f);
@@ -335,7 +410,14 @@ public:
         for (int i = 0; i < 3; ++i)
             g.drawText (sliderName[i], sliderLabel[i], juce::Justification::centredLeft);
 
-        paintScope (g);
+        spectrum::plate (g, cardScope.toFloat(), 10.0f);
+        g.setFont (headFont);
+        g.setColour (spectrum::text.withAlpha (0.85f));
+        g.drawText ("SCOPE", cardScope.getX() + 12, cardScope.getY() + 7, 60, 14, juce::Justification::centredLeft);
+        g.setFont (juce::FontOptions (10.5f));
+        g.setColour (spectrum::yellow);
+        g.drawText (scopeBadgeText, cardScope.getX() + 66, cardScope.getY() + 7, gridButton.getX() - cardScope.getX() - 72, 14,
+                    juce::Justification::centredLeft);
 
         // status lamp
         spectrum::lamp (g, juce::Rectangle<float> (14.0f, (float) statusLabel.getY() + 7.0f, 6.0f, 6.0f), lampColour);
@@ -343,13 +425,13 @@ public:
 
     void resized() override
     {
-        constexpr int pad = 10, leftW = 360, rightW = 280;
+        constexpr int pad = 10, leftW = 360, rightW = 291;
         cardInput   = { pad, 10, leftW, 62 };
-        cardRouting = { pad, 80, leftW, 82 };
-        cardOutput  = { pad, 170, leftW, 134 };
-        cardDac     = { pad, 312, leftW, 56 };
+        cardRouting = { pad, 80, leftW, 112 };
+        cardOutput  = { pad, 200, leftW, 134 };
+        cardDac     = { pad, 342, leftW, 56 };
         const int rx = pad + leftW + pad;
-        cardScope = { rx, 10, rightW, rightW };
+        cardScope = { rx, 10, rightW, rightW + 19 };      // a header row, then the square scope
 
         auto row = cardInput.reduced (10, 0).withTrimmedTop (28).withHeight (26);
         setupButton.setBounds (row.removeFromRight (70));
@@ -363,6 +445,13 @@ public:
             signalLabel[s] = { x + 2, cardRouting.getY() + 23, colW, 12 };
             channelBox[s].setBounds (x, cardRouting.getY() + 37, colW, 24);
             meter[s] = { x, cardRouting.getY() + 67, colW, 4 };
+        }
+        auto modes = cardRouting.reduced (10, 0).withTrimmedTop (80).withHeight (24);
+        const int mw = (modes.getWidth() - 12) / 3;
+        for (int m = 0; m < AudioToLaser::numColourModes; ++m)
+        {
+            modeButton[m].setBounds (modes.removeFromLeft (mw));
+            modes.removeFromLeft (6);
         }
 
         juce::Slider* sliders[] = { &sizeSlider, &brightSlider, &ppsSlider };
@@ -383,52 +472,52 @@ public:
         row.removeFromRight (6);
         dacBox.setBounds (row);
 
-        blankButton.setBounds (rx, 298, rightW, 30);
-        outputButton.setBounds (rx, 336, rightW, 32);
-        statusLabel.setBounds (pad + 14, 374, getWidth() - 2 * pad - 14, 20);
+        blankButton.setBounds (rx, 328, rightW, 30);
+        outputButton.setBounds (rx, 366, rightW, 32);
+        statusLabel.setBounds (pad + 14, 406, getWidth() - 2 * pad - 14, 20);
+        mainScope.setBounds (cardScope.withTrimmedTop (26).reduced (7, 0).withTrimmedBottom (7));
+        popButton.setBounds (cardScope.getRight() - 10 - 62, cardScope.getY() + 5, 62, 18);
+        gridButton.setBounds (popButton.getX() - 4 - 42, cardScope.getY() + 5, 42, 18);
     }
 
 private:
-    void paintScope (juce::Graphics& g)
+    juce::String scopeBadge() const
     {
-        spectrum::plate (g, cardScope.toFloat(), 10.0f);
-        const auto screen = cardScope.reduced (7);
-        spectrum::recess (g, screen.toFloat(), 6.0f);
+        if (bridge.numInputs.load() == 0)  return "NO INPUT";
+        if (bridge.blank.load())           return "BLANK ON";
+        if (bridge.staticBeam.load())      return "NO MOTION";
+        return {};
+    }
 
-        g.setColour (spectrum::panelEdge);
-        for (int i = 1; i < 4; ++i)
-        {
-            const float fx = (float) screen.getX() + (float) screen.getWidth() * (float) i / 4.0f;
-            const float fy = (float) screen.getY() + (float) screen.getHeight() * (float) i / 4.0f;
-            g.drawLine (fx, (float) screen.getY() + 4.0f, fx, (float) screen.getBottom() - 4.0f, i == 2 ? 1.0f : 0.5f);
-            g.drawLine ((float) screen.getX() + 4.0f, fy, (float) screen.getRight() - 4.0f, fy, i == 2 ? 1.0f : 0.5f);
-        }
+    void setGrid (bool on)
+    {
+        gridOn = on;
+        mainScope.showGrid = on;
+        gridButton.setToggleState (on, juce::dontSendNotification);
+        if (popout != nullptr)
+            popout->setGrid (on);
+        mainScope.repaint();
+    }
 
-        const auto area = screen.toFloat().reduced (6.0f);
-        for (const auto& p : scope)
-        {
-            const bool lit = p.r > 0.02f || p.g > 0.02f || p.b > 0.02f;
-            g.setColour (lit ? juce::Colour::fromFloatRGBA (std::min (1.0f, p.r * 3.0f), std::min (1.0f, p.g * 3.0f),
-                                                            std::min (1.0f, p.b * 3.0f), 1.0f)
-                             : juce::Colour (0x38808aa0));
-            g.fillRect (area.getX() + (p.x * 0.5f + 0.5f) * area.getWidth() - 1.0f,
-                        area.getY() + (0.5f - p.y * 0.5f) * area.getHeight() - 1.0f, 2.0f, 2.0f);
-        }
+    void openPopout()
+    {
+        if (popout != nullptr)
+            return;
+        auto& displays = juce::Desktop::getInstance().getDisplays();
+        if (popState.bounds.isEmpty() || ! displays.getRectangleList (true).intersectsRectangle (popState.bounds))
+            popState.bounds = juce::Rectangle<int> (360, 390).withCentre (displays.getPrimaryDisplay()->userArea.getCentre());
+        popout = std::make_unique<ScopeWindow> (gridOn, popState, [this] (bool on) { setGrid (on); },
+                                                [this] { juce::MessageManager::callAsync ([safe = SafePointer<MainComponent> (this)]
+                                                                                          { if (safe != nullptr) safe->closePopout(); }); });
+        popButton.setToggleState (true, juce::dontSendNotification);
+    }
 
-        g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)).withExtraKerningFactor (0.14f));
-        g.setColour (spectrum::label.withAlpha (0.7f));
-        g.drawText ("PREVIEW", screen.reduced (10, 7).withHeight (12), juce::Justification::centredLeft);
-
-        const bool noInput = bridge.numInputs.load() == 0;
-        if (noInput || bridge.staticBeam.load() || bridge.blank.load())
-        {
-            const juce::String msg = noInput ? "NO INPUT" : bridge.blank.load() ? "BLANK" : "BLANKED  -  NO MOTION";
-            auto badge = screen.reduced (10, 9).removeFromBottom (18).withSizeKeepingCentre (msg.length() * 8 + 22, 18);
-            g.setColour (spectrum::background.withAlpha (0.8f));
-            g.fillRoundedRectangle (badge.toFloat(), 9.0f);
-            g.setColour (spectrum::yellow);
-            g.drawText (msg, badge, juce::Justification::centred);
-        }
+    void closePopout()
+    {
+        if (popout != nullptr)
+            popState = popout->getState();
+        popout.reset();
+        popButton.setToggleState (false, juce::dontSendNotification);
     }
 
     // Turning it on always goes through here; nothing stores the on state.
@@ -439,6 +528,20 @@ private:
             note.clear();
         outputButton.setToggleState (on, juce::dontSendNotification);
         outputButton.setButtonText (on ? "OUTPUT ON  -  click to stop" : "OUTPUT OFF");
+    }
+
+    void setColourMode (int mode)
+    {
+        bridge.colourMode = mode;
+        for (int m = 0; m < AudioToLaser::numColourModes; ++m)
+            modeButton[m].setToggleState (m == mode, juce::dontSendNotification);
+        const bool z = AudioToLaser::usesZ (mode);      // Z modes use inputs 1 to 3 only
+        for (int s = AudioToLaser::G; s <= AudioToLaser::B; ++s)
+        {
+            channelBox[s].setEnabled (! z);
+            channelBox[s].setAlpha (z ? 0.25f : 1.0f);
+        }
+        repaint();
     }
 
     void refreshInputs()
@@ -483,16 +586,22 @@ private:
 
     void timerCallback() override
     {
-        // Pull what the audio thread produced for the preview.
-        LaserPoint tmp[2048];
-        for (int got; (got = bridge.scopeRing.pop (tmp, 2048)) > 0;)
-            for (int i = 0; i < got; ++i)
-            {
-                if ((int) scope.size() < kScopePoints)
-                    scope.push_back (tmp[i]);
-                else
-                    scope[scopeWrite++ % kScopePoints] = tmp[i];
-            }
+        // Draw what the audio thread produced for the preview (everything the ring holds).
+        const int got = bridge.scopeRing.pop (frame.data(), (int) frame.size());
+        if (got == (int) frame.size())
+            while (bridge.scopeRing.pop (frame.data(), (int) frame.size()) == (int) frame.size()) {}
+        const auto badge = scopeBadge();
+        if (badge != scopeBadgeText)
+        {
+            scopeBadgeText = badge;
+            repaint (cardScope.withHeight (26));
+        }
+        mainScope.consume (frame.data(), std::max (0, got));
+        if (popout != nullptr)
+        {
+            popout->setBadge (badge);
+            popout->display.consume (frame.data(), std::max (0, got));
+        }
 
         for (int s = 0; s < AudioToLaser::numSlots; ++s)
             peaks[s] = std::max (bridge.inputPeak[s].load(), peaks[s] * 0.85f);
@@ -567,6 +676,11 @@ private:
         flipY.setToggleState (bridge.invertY = p->getBoolValue ("invertY", false), juce::dontSendNotification);
         bipolar.setToggleState (bridge.bipolarColour = p->getBoolValue ("bipolar", false), juce::dontSendNotification);
         wantedDac = p->getValue ("dac");
+        setColourMode (juce::jlimit (0, (int) AudioToLaser::numColourModes - 1, p->getIntValue ("colourMode", 0)));
+        setGrid (p->getBoolValue ("grid", true));
+        popState.overlay = p->getBoolValue ("popOverlay", false);
+        popState.pinned = p->getBoolValue ("popPinned", false);
+        popState.bounds = juce::Rectangle<int>::fromString (p->getValue ("popBounds"));
     }
 
     void saveSettings()
@@ -582,11 +696,14 @@ private:
         p->setValue ("invertX", flipX.getToggleState());
         p->setValue ("invertY", flipY.getToggleState());
         p->setValue ("bipolar", bipolar.getToggleState());
+        p->setValue ("colourMode", bridge.colourMode.load());
+        p->setValue ("grid", gridOn);
+        p->setValue ("popOverlay", popState.overlay);
+        p->setValue ("popPinned", popState.pinned);
+        p->setValue ("popBounds", popState.bounds.toString());
         p->setValue ("dac", dacBox.getSelectedId() <= 1 ? juce::String() : dacBox.getText());
         p->saveIfNeeded();
     }
-
-    static constexpr int kScopePoints = 1500;
 
     juce::ApplicationProperties settings;
     juce::AudioDeviceManager deviceManager;
@@ -595,15 +712,20 @@ private:
     juce::ComboBox inputBox, channelBox[AudioToLaser::numSlots], dacBox;
     juce::Label statusLabel;
     juce::Slider sizeSlider, brightSlider, ppsSlider;
+    juce::TextButton modeButton[AudioToLaser::numColourModes];
     juce::TextButton setupButton, flipX, flipY, bipolar, rescan, blankButton, outputButton;
     juce::TooltipWindow tooltips { this, 600 };
 
     juce::Rectangle<int> cardInput, cardRouting, cardOutput, cardDac, cardScope;
     juce::Rectangle<int> signalLabel[AudioToLaser::numSlots], meter[AudioToLaser::numSlots], sliderLabel[3];
-    juce::String sliderName[3], inputInfo, wantedDac, note;
+    juce::String sliderName[3], inputInfo, wantedDac, note, scopeBadgeText;
     juce::Colour lampColour { spectrum::label };
-    std::vector<LaserPoint> scope;
-    size_t scopeWrite = 0;
+    ScopeDisplay mainScope;
+    juce::TextButton gridButton, popButton;
+    std::unique_ptr<ScopeWindow> popout;
+    ScopeWindow::State popState;
+    bool gridOn = true;
+    std::vector<LaserPoint> frame = std::vector<LaserPoint> (16384);
     float peaks[AudioToLaser::numSlots] = {};
     std::vector<std::string> shownDacs;
     unsigned lastBeat = 0;

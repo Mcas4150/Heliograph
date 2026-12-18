@@ -42,6 +42,7 @@ set_source_files_properties(${HELIOS_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")  
 juce_add_gui_app(AudioToHelios
   PRODUCT_NAME "Audio To Helios"
   COMPANY_NAME "Cerberus"
+  ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/design/icon/icon.png"   # rendered from icon.svg (rsvg-convert -w 1024 icon.svg -o icon.png)
   MICROPHONE_PERMISSION_ENABLED TRUE
   MICROPHONE_PERMISSION_TEXT "Audio To Helios reads the audio input you choose and draws it on the laser.")
 
