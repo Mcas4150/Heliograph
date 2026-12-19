@@ -11,9 +11,20 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
 
-# JUCE checkout; override with -DJUCE_DIR=...
-set(JUCE_DIR "$ENV{HOME}/Downloads/Software/JUCE" CACHE PATH "Path to JUCE")
-add_subdirectory(${JUCE_DIR} JUCE)
+# Windows: link the C runtime statically (one self-contained .exe; it must match the static libusb)
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+# JUCE: a local checkout if -DJUCE_DIR=... points at one (or the default below exists), otherwise downloaded at the pinned version.
+set(JUCE_DIR "$ENV{HOME}/Downloads/Software/JUCE" CACHE PATH "Path to a JUCE checkout (optional)")
+if(EXISTS ${JUCE_DIR}/CMakeLists.txt)
+  add_subdirectory(${JUCE_DIR} JUCE)
+else()
+  include(FetchContent)
+  FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 8.0.12 GIT_SHALLOW TRUE)
+  FetchContent_MakeAvailable(JUCE)
+endif()
 
 # ---- libusb (needed by the Helios SDK) --------------------------------------------------------------------------------------------
 if(APPLE)
@@ -71,5 +82,5 @@ target_link_libraries(Heliograph
 if(APPLE)
   target_link_libraries(Heliograph PRIVATE "-framework IOKit" "-framework CoreFoundation" "-framework Security")
 elseif(WIN32)
-  target_link_libraries(Heliograph PRIVATE ws2_32 iphlpapi)
+  target_link_libraries(Heliograph PRIVATE ws2_32 iphlpapi setupapi cfgmgr32 advapi32 ole32 user32)
 endif()

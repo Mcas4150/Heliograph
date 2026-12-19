@@ -73,7 +73,15 @@ scanning, beam dark: for aligning), DAC choice and Rescan.
 
 The folder is self-contained: move it anywhere and it builds. The copied Helios files are not kept in sync automatically.
 
-## Windows (not built yet)
+## Windows (built by CI, untested on a real PC)
 
-The CMake file has the Windows branches (IDN `plt-windows.cpp`, Winsock, libusb path via `-DLIBUSB_LIB=...`); nothing in `Main.cpp` is
-platform specific. Expect to need libusb (vcpkg or the release zip) and possibly a WinUSB driver for the Helios via Zadig.
+`.github/workflows/build.yml` builds a Windows `Heliograph.exe` (static libusb from vcpkg, static C runtime, JUCE fetched at a pinned version)
+and the macOS disk image on GitHub's runners. Push to `main` (or run the workflow by hand) and download the zip / dmg from the run's
+artifacts; push a tag like `v0.1.0` and a GitHub Release is created with both.
+
+To build locally on Windows: install Visual Studio 2022 (Desktop C++), `vcpkg install libusb:x64-windows-static`, then
+`cmake -B build -G "Visual Studio 17 2022" -A x64 -DLIBUSB_LIB=<vcpkg>/installed/x64-windows-static/lib/libusb-1.0.lib` and
+`cmake --build build --config Release`.
+
+Not yet checked on real hardware: the USB driver (the Helios may need a WinUSB driver installed once with Zadig), multi-channel inputs
+(use ASIO or a virtual audio cable such as VB-Cable) and the overlay window. An unsigned `.exe` shows a SmartScreen warning: *More info*, then *Run anyway*.
